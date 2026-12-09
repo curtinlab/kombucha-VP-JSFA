@@ -568,7 +568,7 @@ p_weight <- ggplot(weight_summary, aes(x = Yeast, y = mean_weight, fill = HCA)) 
                 position = position_dodge(width = 0.8), width = 0.2) +
   scale_fill_manual(values = hca_cols) +
   labs(x = NULL, y = "Pellicle weight (g)", fill = "HCA") +
-  theme_manuscript(base_size = 12) +
+  theme_manuscript() +
   theme(
     panel.grid.major.x = element_blank(),
     axis.title.y = element_text(margin = margin(r = 8)),
