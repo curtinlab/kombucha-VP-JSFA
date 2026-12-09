@@ -39,7 +39,8 @@ dir.create(out_dir, showWarnings = FALSE)
 vp_compounds <- c("4EG", "4EP", "4VG", "4VP")
 vp_loq <- c(`4EG` = 0.70, `4EP` = 2.18, `4VG` = 5.98, `4VP` = 0.51)
 
-hca_cols <- c(no = "grey40", yes = "#C1666B")
+hca_cols   <- c(no = "grey40", yes = "#E69F00")
+hca_shapes <- c(no = 16, yes = 17)  # circle / triangle, so HCA is not shown by colour alone
 
 theme_manuscript <- function(base_size = 10) {
   theme_minimal(base_size = base_size) +
@@ -82,7 +83,7 @@ thresholds <- list(
 
 thr_levels <- c("Below all thresholds", "Above water threshold",
                 "Above beer threshold", "Above beer and wine thresholds")
-thr_cols   <- setNames(c("#9CA3AF", "#2C7FB8", "#7F4F24", "#E31A1C"), thr_levels)
+thr_cols   <- setNames(c("#BBBBBB", "#0072B2", "#E69F00", "#882255"), thr_levels)
 
 ## Assign each value to the highest threshold class it exceeds
 threshold_class <- function(x, thr) {
@@ -508,7 +509,7 @@ mean_sd <- function(x) {
   data.frame(y = m, ymin = m - s, ymax = m + s)
 }
 
-p_pH <- ggplot(ph_data, aes(x = Day, y = pH, color = HCA)) +
+p_pH <- ggplot(ph_data, aes(x = Day, y = pH, color = HCA, shape = HCA)) +
   stat_summary(fun = mean, geom = "line", linewidth = 0.9) +
   stat_summary(fun.data = mean_sd, geom = "errorbar", width = 0.4) +
   stat_summary(fun = mean, geom = "point", size = 2.2) +
@@ -518,7 +519,8 @@ p_pH <- ggplot(ph_data, aes(x = Day, y = pH, color = HCA)) +
                     labels = c("0", "", "7", "", "14"),
                     expand = expansion(mult = c(0.08, 0.08))) +
   scale_y_continuous(breaks = c(3.0, 3.5, 4.0), limits=c(3.0, 4.0)) +
-  labs(x = "Day", y = "pH", color = "HCA") +
+  scale_shape_manual(values = hca_shapes) +
+  labs(x = "Day", y = "pH", color = "HCA", shape = "HCA") +
   theme_manuscript() +
   theme(
     strip.text = element_text(size = 9),
@@ -620,7 +622,7 @@ make_ferment_vp_plot <- function(data, compound, ylab, loq, breaks = waiver()) {
     group_by(Yeast, HCA) %>%
     summarise(mean_val = mean(.data[[compound]]), .groups = "drop")
 
-  ggplot(data, aes(x = Yeast, y = .data[[compound]], color = HCA)) +
+  ggplot(data, aes(x = Yeast, y = .data[[compound]], color = HCA, shape = HCA)) +
     geom_point(position = position_jitterdodge(jitter.width = 0.15, jitter.height = 0,
                                                dodge.width = 0.6, seed = 1),
                size = 2.4, alpha = 0.8) +
@@ -632,7 +634,8 @@ make_ferment_vp_plot <- function(data, compound, ylab, loq, breaks = waiver()) {
     scale_color_manual(values = hca_cols) +
     scale_y_continuous(trans = pseudo_log_trans(sigma = 1, base = 10),
                     breaks = breaks, limits = c(0, NA)) +
-    labs(x = NULL, y = ylab, color = "HCA") +
+    scale_shape_manual(values = hca_shapes) +
+    labs(x = NULL, y = ylab, color = "HCA", shape = "HCA") +
     theme_manuscript() +
     theme(panel.grid.major.x = element_blank())
 }
