@@ -525,7 +525,7 @@ p_pH <- ggplot(ph_data, aes(x = Day, y = pH, color = HCA, shape = HCA)) +
   theme(
     strip.text = element_text(size = 9),
     panel.spacing = unit(1, "lines"),
-    legend.position = "none"
+    legend.position = "top"
   )
 
 p_pH
