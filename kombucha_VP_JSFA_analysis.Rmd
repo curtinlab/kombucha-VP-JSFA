@@ -1,0 +1,683 @@
+---
+title: "Volatile phenols in kombucha: retail survey and SCOBY fermentation"
+output: html_document
+---
+
+This document reproduces the figures and statistical analyses for the manuscript
+*Occurrence of volatile phenols in retail samples of North American kombucha and
+factors that influence their formation during primary fermentation*.
+
+- **Part A** analyses volatile phenol (VP) concentrations in retail kombucha
+  (`data/retail_survey.csv`).
+- **Part B** analyses the de-novo SCOBY fermentation experiment: microbial
+  populations, pH, pellicle weight and VP formation (`data/ferment_*.csv`).
+
+The data files are described in `data/README.md`. Figures (PDF) and
+interaction-screen tables (CSV) are written to an `output/` subfolder.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+library(tidyverse)
+library(scales)
+library(patchwork)
+library(ggcorrplot)
+library(car)
+library(emmeans)
+suppressPackageStartupMessages(library(ComplexHeatmap))
+library(circlize)
+```
+
+## Shared constants
+
+Output folder, the four volatile phenols with their limits of quantitation (LOQ, µg/L),
+the colours used for the HCA treatments, and the plot styling shared by all figures.
+
+```{r shared-constants}
+out_dir <- "output"
+dir.create(out_dir, showWarnings = FALSE)
+
+vp_compounds <- c("4EG", "4EP", "4VG", "4VP")
+vp_loq <- c(`4EG` = 0.70, `4EP` = 2.18, `4VG` = 5.98, `4VP` = 0.51)
+
+hca_cols <- c(no = "grey40", yes = "#C1666B")
+
+theme_manuscript <- function(base_size = 10) {
+  theme_minimal(base_size = base_size) +
+    theme(
+      panel.grid.minor = element_blank(),
+      axis.title   = element_text(face = "bold", size = 10),
+      axis.text    = element_text(size = 9),
+      legend.title = element_text(face = "bold", size = 10),
+      legend.text  = element_text(size = 9),
+      axis.line.x  = element_line(color = "black", linewidth = 0.5),
+      axis.line.y  = element_line(color = "black", linewidth = 0.5)
+    )
+}
+```
+
+# Part A: Retail kombucha survey
+
+## Load data
+
+```{r survey-load-data}
+survey_df <- read_csv("data/retail_survey.csv", show_col_types = FALSE) %>%
+  mutate(Category = factor(Category, levels = c("Soft", "Hard")))
+```
+
+## Sensory thresholds and plotting function
+
+Each product is classed by how its concentration compares with published sensory
+thresholds in water and wine (Chatonnet et al., 1992; 1993) and beer (Meilgaard, 1975).
+`make_survey_plot()` draws one compound: products at or above the LOQ, coloured by
+threshold class, with the median for Soft and Hard kombucha.
+
+```{r survey-plot-function}
+## Sensory thresholds (µg/L); wine = red wine for 4EP/4EG, white wine for 4VG/4VP
+thresholds <- list(
+  `4EG` = c(water = 25,  wine = 100, beer = 130),
+  `4EP` = c(water = 130, wine = 605, beer = 300),
+  `4VG` = c(water = 32,  wine = 440, beer = 300),
+  `4VP` = c(water = 85,  wine = 770, beer = NA)
+)
+
+thr_levels <- c("Below all thresholds", "Above water threshold",
+                "Above beer threshold", "Above beer and wine thresholds")
+thr_cols   <- setNames(c("#9CA3AF", "#2C7FB8", "#7F4F24", "#E31A1C"), thr_levels)
+
+## Assign each value to the highest threshold class it exceeds
+threshold_class <- function(x, thr) {
+  top <- max(thr, na.rm = TRUE)
+  factor(case_when(
+    x > top                                  ~ thr_levels[4],
+    !is.na(thr["beer"]) & x > thr["beer"]    ~ thr_levels[3],
+    x > thr["water"]                         ~ thr_levels[2],
+    TRUE                                     ~ thr_levels[1]
+  ), levels = thr_levels)
+}
+
+## Legend shows only the classes that occur among the plotted products
+thr_present <- thr_levels[thr_levels %in% unique(unlist(lapply(names(vp_loq), function(cp) {
+  x <- survey_df[[cp]][survey_df[[cp]] >= vp_loq[[cp]]]
+  as.character(threshold_class(x, thresholds[[cp]]))
+})))]
+
+make_survey_plot <- function(data, compound, ylab, loq) {
+  data_filtered <- data %>%
+    filter(.data[[compound]] >= loq) %>%
+    mutate(thr_class = threshold_class(.data[[compound]], thresholds[[compound]]))
+
+  meds <- data_filtered %>%
+    group_by(Category) %>%
+    summarise(med = median(.data[[compound]]), .groups = "drop")
+
+  n_labels <- data_filtered %>%
+    count(Category) %>%
+    mutate(label = paste0(Category, "\n(n=", n, ")"))
+
+  ggplot(data_filtered, aes(x = Category, y = .data[[compound]], color = thr_class)) +
+    geom_point(position = position_jitter(width = 0.22, height = 0, seed = 1),
+               size = 2.6, alpha = 0.85, show.legend = TRUE) +
+    geom_segment(
+      data = meds,
+      aes(x = as.numeric(Category) - 0.28, xend = as.numeric(Category) + 0.28,
+          y = med, yend = med),
+      color = "black", linewidth = 0.9, inherit.aes = FALSE
+    ) +
+    geom_hline(yintercept = 0, color = "grey60", linetype = "dotted", linewidth = 0.4) +
+    geom_hline(yintercept = loq, color = "grey40", linetype = "dashed", linewidth = 0.5) +
+    scale_color_manual(values = thr_cols, limits = thr_present, drop = FALSE, name = NULL) +
+    guides(color = guide_legend(nrow = 1, override.aes = list(size = 3, alpha = 1))) +
+    scale_x_discrete(labels = setNames(n_labels$label, n_labels$Category)) +
+    scale_y_continuous(
+      trans = pseudo_log_trans(sigma = 1, base = 10),
+      breaks = c(0, 1, 10, 50, 100, 500, 1000),
+      labels = label_number(),
+      limits = c(0, 1000)
+    ) +
+    labs(x = NULL, y = ylab) +
+    theme_manuscript() +
+    theme(panel.grid.major.x = element_blank())
+}
+```
+
+## Individual plots
+
+```{r survey-individual-plots}
+p_survey_4vp <- make_survey_plot(survey_df, "4VP", expression(bold("4VP (" * mu * "g L" ^ -1 * ")")), loq = vp_loq[["4VP"]])
+p_survey_4vg <- make_survey_plot(survey_df, "4VG", expression(bold("4VG (" * mu * "g L" ^ -1 * ")")), loq = vp_loq[["4VG"]])
+p_survey_4ep <- make_survey_plot(survey_df, "4EP", expression(bold("4EP (" * mu * "g L" ^ -1 * ")")), loq = vp_loq[["4EP"]])
+p_survey_4eg <- make_survey_plot(survey_df, "4EG", expression(bold("4EG (" * mu * "g L" ^ -1 * ")")), loq = vp_loq[["4EG"]])
+```
+
+## Figure 1: VP concentrations in retail kombucha
+
+```{r survey-combined-figure, fig.width=18/2.54, fig.height=16/2.54}
+p_survey_combined <- (p_survey_4vp + p_survey_4vg) / (p_survey_4ep + p_survey_4eg) +
+  plot_layout(guides = "collect") &
+  theme(legend.position = "top", legend.direction = "horizontal")
+p_survey_combined
+
+ggsave(file.path(out_dir, "Figure_1.pdf"), p_survey_combined, width = 17, height = 11, units = "cm", dpi = 300)
+```
+
+## Products in each threshold class
+
+Counts of products (at or above the LOQ) in each threshold class, by compound and category.
+
+```{r survey-threshold-summary}
+threshold_summary <- map_dfr(names(vp_loq), function(cp) {
+  survey_df %>%
+    filter(.data[[cp]] >= vp_loq[[cp]]) %>%
+    mutate(Compound = cp, Class = threshold_class(.data[[cp]], thresholds[[cp]])) %>%
+    count(Compound, Category, Class, .drop = FALSE)
+}) %>%
+  pivot_wider(names_from = Class, values_from = n, values_fill = 0)
+threshold_summary
+```
+
+## Soft vs Hard kombucha
+
+Wilcoxon rank-sum test for each compound, using products at or above the LOQ.
+
+```{r survey-wilcoxon}
+wilcox_summary <- map_dfr(c("4VP", "4VG", "4EP", "4EG"), function(cp) {
+  d <- survey_df %>% filter(.data[[cp]] >= vp_loq[[cp]])
+  wt <- wilcox.test(as.formula(paste0("`", cp, "` ~ Category")), data = d)
+  tibble(
+    Compound = cp,
+    n_Soft = sum(d$Category == "Soft"),
+    n_Hard = sum(d$Category == "Hard"),
+    W = unname(wt$statistic),
+    p_value = wt$p.value
+  )
+})
+
+wilcox_summary
+```
+
+## Correlation among volatile phenols
+
+Spearman correlations between all pairs of compounds across all products, with
+Benjamini–Hochberg adjusted p-values.
+
+```{r survey-correlation-matrix}
+cor_mat <- cor(survey_df[vp_compounds], method = "spearman")
+
+vp_pairs <- combn(vp_compounds, 2, simplify = FALSE)
+cor_summary <- map_dfr(vp_pairs, function(p) {
+  ct <- suppressWarnings(cor.test(survey_df[[p[1]]], survey_df[[p[2]]], method = "spearman"))
+  tibble(Var1 = p[1], Var2 = p[2], rho = unname(ct$estimate), p_value = ct$p.value)
+}) %>%
+  mutate(p_adj = p.adjust(p_value, method = "BH"))
+
+cor_summary
+
+## Matrix of adjusted p-values for marking non-significant cells in the heatmap
+pmat_adj <- matrix(1, 4, 4, dimnames = list(vp_compounds, vp_compounds))
+for (i in seq_len(nrow(cor_summary))) {
+  v1 <- cor_summary$Var1[i]; v2 <- cor_summary$Var2[i]
+  pmat_adj[v1, v2] <- cor_summary$p_adj[i]
+  pmat_adj[v2, v1] <- cor_summary$p_adj[i]
+}
+```
+
+## Figure S1: correlation heatmap
+
+Non-significant correlations (adjusted p ≥ 0.05) are crossed out.
+
+```{r survey-correlation-heatmap, fig.width=14/2.54, fig.height=12/2.54}
+p_corr_heat <- ggcorrplot(cor_mat, method = "square", type = "lower",
+                           lab = TRUE, lab_size = 4, p.mat = pmat_adj,
+                           sig.level = 0.05, insig = "pch",
+                           colors = c("#3B4CC0", "#F2F2F2", "#B40426"))
+
+p_corr_heat
+
+ggsave(file.path(out_dir, "Figure_S1.pdf"), p_corr_heat, width = 14, height = 12, units = "cm", dpi = 300)
+```
+
+# Part B: De-novo SCOBY fermentation
+
+## Load data
+
+Plate counts (log CFU), pellicle weight, pH and VP data. One replicate each of ZK+
+and MK+ is excluded after day 0 because *Brettanomyces*, which was not inoculated, was
+detected in them (confirmed by colony and cell morphology).
+
+*Meyerozyma* counts below the detection limit (200 CFU/mL; `M_below_LOD`) are set
+to half the detection limit (2.0 log CFU/mL) and labelled "< 2.3" in the heatmap.
+
+```{r ferment-load-data}
+cfu_data    <- read_csv("data/ferment_cfu.csv", show_col_types = FALSE)
+weight_data <- read_csv("data/ferment_pellicle_weight.csv", show_col_types = FALSE)
+ph_data     <- read_csv("data/ferment_ph.csv", show_col_types = FALSE)
+vp_data     <- read_csv("data/ferment_vp.csv", show_col_types = FALSE)
+
+sample_order  <- c("BK","BK+","BZK","BZK+","MK","MK+","MZK","MZK+","ZK","ZK+")
+yeast_order   <- c("B","BZ","M","MZ","Z")
+yeast_labels  <- c("Bb","Bb.Zb","Mg","Mg.Zb","Zb")
+
+meyerozyma_floor <- log10(100)  # LOD/2, used for plotting
+meyerozyma_lod   <- log10(200)  # LOD, used for the "< 2.3" label
+```
+
+## Figure 3: heatmap of microbial populations
+
+Mean log CFU for each organism, treatment and day, in the pellicle (solid) and the
+liquid. Each organism is shown only for the treatments it was inoculated into
+(*Komagataeibacter* in all).
+
+```{r ferment-cfu-heatmap}
+organism_order <- c("Komagataeibacter", "Brettanomyces", "Meyerozyma", "Zygosaccharomyces")
+organism_cols  <- c(K_LOG = "Komagataeibacter", B_LOG = "Brettanomyces",
+                     M_LOG = "Meyerozyma", Z_LOG = "Zygosaccharomyces")
+
+## Long format, keep inoculated organism/treatment combinations, apply the
+## Meyerozyma floor, and average replicates
+heat_data <- cfu_data %>%
+  pivot_longer(cols = names(organism_cols), names_to = "OrgCol", values_to = "LogCFU") %>%
+  mutate(Organism = organism_cols[OrgCol]) %>%
+  filter(Organism == "Komagataeibacter" |
+    (Organism == "Brettanomyces" & str_detect(Yeast, "B")) |
+    (Organism == "Meyerozyma" & str_detect(Yeast, "M")) |
+    (Organism == "Zygosaccharomyces" & str_detect(Yeast, "Z"))
+  ) %>%
+  mutate(
+    LogCFU = ifelse(Organism == "Meyerozyma" & M_below_LOD, meyerozyma_floor, LogCFU)
+  ) %>%
+  group_by(Organism, Sample, HCA, Type, Day) %>%
+  summarise(mean_log = mean(LogCFU), .groups = "drop")
+
+## One heatmap row per organism x treatment, in plotting order
+row_key <- heat_data %>%
+  distinct(Organism, Sample, HCA) %>%
+  mutate(Organism = factor(Organism, levels = organism_order),
+         Sample = factor(Sample, levels = sample_order),
+         Label = dplyr::recode(str_remove(str_remove(as.character(Sample), "\\+$"), "K$"),
+                                B = "Bb", BZ = "Bb.Zb", M = "Mg", MZ = "Mg.Zb", Z = "Zb")) %>%
+  arrange(Organism, Sample)
+
+## Matrix of mean log CFU (rows = row_key, columns = days sampled) for one sample type
+build_matrix <- function(type_filter) {
+  present_days <- heat_data %>% filter(Type == type_filter) %>%
+    distinct(Day) %>% arrange(Day) %>% pull(Day)
+  day_cols <- paste0("Day", present_days)
+  wide <- heat_data %>% filter(Type == type_filter) %>%
+    select(Organism, Sample, Day, mean_log) %>%
+    pivot_wider(names_from = Day, values_from = mean_log, names_prefix = "Day")
+  m <- row_key %>% left_join(wide, by = c("Organism", "Sample")) %>%
+    select(all_of(day_cols)) %>% as.matrix()
+  rownames(m) <- row_key$Label
+  colnames(m) <- as.character(present_days)
+  m
+}
+
+mat_solid <- build_matrix("SOLID")
+mat_liquid <- build_matrix("LIQUID")
+
+## Shared colour scale for both panels
+rng <- range(c(mat_solid, mat_liquid), na.rm = TRUE)
+col_fun <- colorRamp2(seq(rng[1], rng[2], length.out = 5),
+                       c("#3B4CC0", "#89A8E0", "#F2F2F2", "#E68A6C", "#B40426"))
+
+hca_anno <- rowAnnotation(
+  HCA = row_key$HCA,
+  col = list(HCA = hca_cols),
+  annotation_name_side = "top",
+  annotation_name_gp = gpar(fontsize=10,fontface="bold"),
+  simple_anno_size = unit(4, "mm")
+)
+
+## Cell labels: the value, or "< 2.3" for floored Meyerozyma cells
+cell_fun_factory <- function(mat, organism_vec, floor_val, lod_val = meyerozyma_lod) {
+  function(j, i, x, y, width, height, fill) {
+    v <- mat[i, j]
+    if (!is.na(v)) {
+      is_floored <- organism_vec[i] == "Meyerozyma" && isTRUE(all.equal(v, floor_val))
+      label <- if (is_floored) sprintf("< %.1f", lod_val) else sprintf("%.1f", v)
+      grid.text(label, x, y, gp = gpar(fontsize = 8))
+    }
+  }
+}
+
+## Solid (pellicle) panel
+ht_solid <- Heatmap(
+  mat_solid, name = "log10 CFU",
+  heatmap_legend_param = list(title = expression(bold("log"[10]*"CFU"))),
+  col = col_fun,
+  row_split = row_key$Organism,
+  row_gap = unit(c(4, 1, 1), "mm"),
+  row_title_rot = 0,
+  row_title_gp = gpar(fontface = "bold.italic", fontsize = 10),
+  row_names_gp = gpar(fontsize = 9),
+  cluster_rows = FALSE, cluster_columns = FALSE,
+  column_title = expression(atop(bold("SOLID"), "(log"[10]*"CFU g"^-1*")")),
+  column_title_gp = gpar(fontsize=10),
+  column_names_rot = 0,
+  column_names_gp = gpar(fontsize=9),
+  cell_fun = cell_fun_factory(mat_solid, as.character(row_key$Organism), meyerozyma_floor),
+  na_col = "grey95",
+  left_annotation = hca_anno,
+  row_names_side = "left",
+  border = TRUE
+)
+
+## Liquid panel
+ht_liquid <- Heatmap(
+  mat_liquid, name = "log10 CFU2", show_heatmap_legend = FALSE,
+  col = col_fun,
+  row_split = row_key$Organism,
+  row_gap = unit(c(4, 1, 1), "mm"),
+  row_title_gp = gpar(fontface = "bold.italic", fontsize = 10),
+  row_names_gp = gpar(fontsize = 9),
+  cluster_rows = FALSE, cluster_columns = FALSE,
+  column_title = expression(atop(bold("LIQUID"), "(log"[10]*"CFU mL"^-1*")")),
+  column_title_gp = gpar(fontsize=10),
+  column_names_rot = 0,
+  column_names_gp = gpar(fontsize=9),
+  cell_fun = cell_fun_factory(mat_liquid, as.character(row_key$Organism), meyerozyma_floor),
+  na_col = "grey95",
+  show_row_names = FALSE,
+  border = TRUE
+)
+
+n_slices <- length(organism_order)
+
+## Draw both panels side by side and add "Day" axis titles
+pdf(file.path(out_dir, "Figure_3.pdf"), width = 17 / 2.54, height = 17 / 2.54)
+draw(ht_solid + ht_liquid, ht_gap = unit(4, "mm"),
+     padding = unit(c(10, 2, 16, 2), "mm"))
+decorate_heatmap_body("log10 CFU", row_slice = n_slices, {
+  grid.text("Day", x = 0.5, y = unit(-8, "mm"), just = "top",
+            gp = gpar(fontface = "bold", fontsize = 10))
+})
+decorate_heatmap_body("log10 CFU2", row_slice = n_slices, {
+  grid.text("Day", x = 0.5, y = unit(-8, "mm"), just = "top",
+            gp = gpar(fontface = "bold", fontsize = 10))
+})
+dev.off()
+```
+
+## Model selection approach
+
+All models below are linear models (`lm`) tested with Type III ANOVA, using
+sum-to-zero contrasts so that main effects are averaged over the other factors.
+Two-way interactions are chosen by backward elimination with `select_interactions()`:
+starting from all candidate two-way interactions, the least significant one is
+dropped (F-test) until all remaining interactions have p < 0.05. Main effects are
+always kept. Post hoc comparisons use `emmeans`: yeast comparisons are
+Tukey-adjusted within each level of the conditioning factor, and HCA and sample-type
+comparisons are Holm-adjusted across levels.
+
+```{r model-selection}
+options(contrasts = c("contr.sum", "contr.poly"))
+
+## Backward elimination of two-way interactions; the elimination record is
+## stored in attr(, "screen")
+select_interactions <- function(formula, data, alpha = 0.05) {
+  m <- lm(formula, data)
+  log <- data.frame()
+  repeat {
+    d <- as.data.frame(drop1(m, scope = ~ ., test = "F"))
+    d <- d[grepl(":", rownames(d)), , drop = FALSE]
+    if (nrow(d) == 0 || max(d$`Pr(>F)`) < alpha) break
+    worst <- rownames(d)[which.max(d$`Pr(>F)`)]
+    log <- rbind(log, data.frame(Term = worst, Df = d[worst, "Df"],
+                                 F = d[worst, "F value"], p = d[worst, "Pr(>F)"],
+                                 Decision = "dropped"))
+    m <- update(m, as.formula(paste(". ~ . -", worst)))
+  }
+  if (nrow(d) > 0)
+    log <- rbind(log, data.frame(Term = rownames(d), Df = d$Df, F = d$`F value`,
+                                 p = d$`Pr(>F)`, Decision = "retained"))
+  attr(m, "screen") <- log
+  m
+}
+
+## Check that a final model contains the same terms as the selected model
+same_terms <- function(a, b) setequal(attr(terms(a), "term.labels"), attr(terms(b), "term.labels"))
+```
+
+## Microbial populations
+
+Separate models for *Komagataeibacter* (all treatments), *Zygosaccharomyces*
+(treatments containing Zb) and *Brettanomyces* (treatments containing Bb).
+*Meyerozyma* is not modelled because it fell to or below the detection limit by day 7.
+The sample type × day interaction is not a candidate because the solid phase was not
+sampled on day 7.
+
+```{r ferment-cfu-stats}
+cfu_df <- cfu_data %>%
+  mutate(Yeast = factor(Yeast, levels = yeast_order, labels = yeast_labels),
+         HCA   = factor(HCA, levels = c("no","yes")),
+         Type  = factor(Type, levels = c("LIQUID","SOLID")),
+         Day   = factor(Day, levels = c(0, 7, 14)))
+
+d_Z <- cfu_df %>% filter(str_detect(Yeast, "Z")) %>% mutate(Yeast = droplevels(Yeast))
+d_B <- cfu_df %>% filter(str_detect(Yeast, "B")) %>% mutate(Yeast = droplevels(Yeast))
+
+## Interaction screen
+cfu_full <- "~ Yeast*Day + Yeast*HCA + Yeast*Type + Day*HCA + Type"
+sel_K <- select_interactions(as.formula(paste("K_LOG", cfu_full)), cfu_df)
+sel_Z <- select_interactions(as.formula(paste("Z_LOG", cfu_full)), d_Z)
+sel_B <- select_interactions(as.formula(paste("B_LOG", cfu_full)), d_B)
+
+cfu_screen <- bind_rows(lapply(c(K = "sel_K", Z = "sel_Z", B = "sel_B"),
+                               function(n) attr(get(n), "screen")), .id = "Model")
+cfu_screen
+write.csv(cfu_screen, file.path(out_dir, "interaction_screen_cfu.csv"), row.names = FALSE)
+
+## Komagataeibacter
+m_K <- lm(K_LOG ~ Yeast * Day + Yeast * HCA + Yeast * Type + Day * HCA + Type, data = cfu_df)
+stopifnot(same_terms(m_K, sel_K))
+Anova(m_K, type = 3)
+emmeans(m_K, pairwise ~ Yeast | Day, adjust = "tukey")
+summary(contrast(emmeans(m_K, ~ HCA | Yeast), "pairwise"), by = NULL, adjust = "holm")
+summary(contrast(emmeans(m_K, ~ HCA | Day), "pairwise"), by = NULL, adjust = "holm")
+summary(contrast(emmeans(m_K, ~ Type | Yeast), "pairwise"), by = NULL, adjust = "holm")
+
+## Zygosaccharomyces
+m_Z <- lm(Z_LOG ~ Yeast * Day + Day * HCA + Type, data = d_Z)
+stopifnot(same_terms(m_Z, sel_Z))
+Anova(m_Z, type = 3)
+emmeans(m_Z, pairwise ~ Yeast | Day, adjust = "tukey")
+summary(contrast(emmeans(m_Z, ~ HCA | Day), "pairwise"), by = NULL, adjust = "holm")
+
+## Brettanomyces
+m_B <- lm(B_LOG ~ Yeast * Day + HCA + Type, data = d_B)
+stopifnot(same_terms(m_B, sel_B))
+Anova(m_B, type = 3)
+emmeans(m_B, pairwise ~ Yeast | Day, adjust = "tukey")
+emmeans(m_B, pairwise ~ Type, adjust = "tukey")
+```
+
+## pH
+
+Mean pH (± SD) over time for each treatment, followed by the pH model.
+Day is numeric in the figure and a factor in the model.
+
+```{r ferment-ph}
+ph_data <- ph_data %>%
+  mutate(Yeast = factor(Yeast, levels = yeast_order, labels = yeast_labels),
+         HCA   = factor(HCA, levels = c("no","yes")))
+
+## Mean ± SD, for error bars
+mean_sd <- function(x) {
+  m <- mean(x)
+  s <- sd(x)
+  data.frame(y = m, ymin = m - s, ymax = m + s)
+}
+
+p_pH <- ggplot(ph_data, aes(x = Day, y = pH, color = HCA)) +
+  stat_summary(fun = mean, geom = "line", linewidth = 0.9) +
+  stat_summary(fun.data = mean_sd, geom = "errorbar", width = 0.4) +
+  stat_summary(fun = mean, geom = "point", size = 2.2) +
+  facet_wrap(~Yeast, nrow = 1) +
+  scale_color_manual(values = hca_cols) +
+  scale_x_continuous(breaks = c(0, 3, 7, 10, 14),
+                    labels = c("0", "", "7", "", "14"),
+                    expand = expansion(mult = c(0.08, 0.08))) +
+  scale_y_continuous(breaks = c(3.0, 3.5, 4.0), limits=c(3.0, 4.0)) +
+  labs(x = "Day", y = "pH", color = "HCA") +
+  theme_manuscript() +
+  theme(
+    strip.text = element_text(size = 9),
+    panel.spacing = unit(1, "lines"),
+    legend.position = "none"
+  )
+
+p_pH
+
+ggsave(file.path(out_dir, "ph_over_time.pdf"), p_pH, width = 14, height = 5, units = "cm", dpi = 300)
+
+ph_lm <- ph_data %>% mutate(Day = factor(Day, levels = c(0, 3, 7, 10, 14)))
+
+sel_pH <- select_interactions(pH ~ Yeast*Day + Yeast*HCA + Day*HCA, ph_lm)
+attr(sel_pH, "screen")
+write.csv(attr(sel_pH, "screen"), file.path(out_dir, "interaction_screen_pH.csv"), row.names = FALSE)
+
+m_pH <- lm(pH ~ Yeast * Day + Yeast * HCA + Day * HCA, data = ph_lm)
+stopifnot(same_terms(m_pH, sel_pH))
+Anova(m_pH, type = 3)
+emmeans(m_pH, pairwise ~ Yeast | Day, adjust = "tukey")
+summary(contrast(emmeans(m_pH, ~ HCA | Yeast), "pairwise"), by = NULL, adjust = "holm")
+summary(contrast(emmeans(m_pH, ~ HCA | Day), "pairwise"), by = NULL, adjust = "holm")
+```
+
+## Pellicle weight
+
+Mean pellicle weight (± SD) at the end of fermentation, followed by the weight model.
+
+```{r ferment-weight}
+weight_data <- weight_data %>%
+  mutate(Yeast = factor(Yeast, levels = yeast_order, labels = yeast_labels),
+         HCA   = factor(HCA, levels = c("no","yes")))
+
+weight_summary <- weight_data %>%
+  group_by(Yeast, HCA) %>%
+  summarise(mean_weight = mean(Weight),
+            sd_weight   = sd(Weight),
+            n           = n(),
+            .groups = "drop")
+
+p_weight <- ggplot(weight_summary, aes(x = Yeast, y = mean_weight, fill = HCA)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+  geom_errorbar(aes(ymin = mean_weight - sd_weight, ymax = mean_weight + sd_weight),
+                position = position_dodge(width = 0.8), width = 0.2) +
+  scale_fill_manual(values = hca_cols) +
+  labs(x = NULL, y = "Pellicle weight (g)", fill = "HCA") +
+  theme_manuscript(base_size = 12) +
+  theme(
+    panel.grid.major.x = element_blank(),
+    axis.title.y = element_text(margin = margin(r = 8)),
+    legend.position = "top"
+  )
+
+p_weight
+
+ggsave(file.path(out_dir, "pellicle_weight.pdf"), p_weight, width = 12, height = 6, units = "cm", dpi = 300)
+
+sel_weight <- select_interactions(Weight ~ Yeast * HCA, weight_data)
+attr(sel_weight, "screen")
+write.csv(attr(sel_weight, "screen"), file.path(out_dir, "interaction_screen_weight.csv"), row.names = FALSE)
+
+m_weight <- lm(Weight ~ Yeast * HCA, data = weight_data)
+stopifnot(same_terms(m_weight, sel_weight))
+Anova(m_weight, type = 3)
+emmeans(m_weight, pairwise ~ Yeast | HCA, adjust = "tukey")
+summary(contrast(emmeans(m_weight, ~ HCA | Yeast), "pairwise"), by = NULL, adjust = "holm")
+```
+
+## Figure 2: pH and pellicle weight
+
+```{r ferment-ph-weight-figure}
+p_ph_weight <- (p_pH / p_weight) +
+  plot_annotation(tag_levels = "A")
+
+p_ph_weight
+
+ggsave(file.path(out_dir, "Figure_2.pdf"), p_ph_weight, width = 14, height = 11, units = "cm", dpi = 300)
+```
+
+## Figure 4 and VP models
+
+VP concentrations in each vessel at the end of fermentation (dashed line = LOQ;
+bar = mean). Models are fitted to the two *Brettanomyces* treatments (Bb, Bb.Zb)
+only, because in all other treatments VP values sit at the detection floor with no
+variation. The Yeast × HCA interaction was not retained for any compound, so the
+final models are additive.
+
+```{r ferment-vp}
+## One row per vessel
+vp_vessel <- vp_data %>%
+  mutate(Yeast = factor(Yeast, levels = yeast_order, labels = yeast_labels),
+         HCA   = factor(HCA, levels = c("no","yes")))
+
+make_ferment_vp_plot <- function(data, compound, ylab, loq, breaks = waiver()) {
+  ## Group means on the original (µg/L) scale; computed here because stat_summary()
+  ## would average the log-transformed values
+  means <- data %>%
+    group_by(Yeast, HCA) %>%
+    summarise(mean_val = mean(.data[[compound]]), .groups = "drop")
+
+  ggplot(data, aes(x = Yeast, y = .data[[compound]], color = HCA)) +
+    geom_point(position = position_jitterdodge(jitter.width = 0.15, jitter.height = 0,
+                                               dodge.width = 0.6, seed = 1),
+               size = 2.4, alpha = 0.8) +
+    geom_crossbar(data = means,
+                  aes(x = Yeast, y = mean_val, ymin = mean_val, ymax = mean_val, group = HCA),
+                  inherit.aes = FALSE, width = 0.4, color = "black", linewidth = 0.4,
+                  position = position_dodge(width = 0.6)) +
+    geom_hline(yintercept = loq, color = "grey40", linetype = "dashed", linewidth = 0.5) +
+    scale_color_manual(values = hca_cols) +
+    scale_y_continuous(trans = pseudo_log_trans(sigma = 1, base = 10),
+                    breaks = breaks, limits = c(0, NA)) +
+    labs(x = NULL, y = ylab, color = "HCA") +
+    theme_manuscript() +
+    theme(panel.grid.major.x = element_blank())
+}
+
+p_ferment_4eg <- make_ferment_vp_plot(vp_vessel, "4EG", expression(bold("4EG (" * mu * "g L" ^ -1 * ")")), vp_loq["4EG"],
+                       breaks = c(0, 1, 5, 10, 50, 100, 200, 400, 600))
+p_ferment_4ep <- make_ferment_vp_plot(vp_vessel, "4EP", expression(bold("4EP (" * mu * "g L" ^ -1 * ")")), vp_loq["4EP"],
+                       breaks = c(0, 1, 5, 10, 50, 100, 200, 400, 800))
+p_ferment_4vg <- make_ferment_vp_plot(vp_vessel, "4VG", expression(bold("4VG (" * mu * "g L" ^ -1 * ")")), vp_loq["4VG"],
+                       breaks = c(0, 10, 50, 100, 200))
+p_ferment_4vp <- make_ferment_vp_plot(vp_vessel, "4VP", expression(bold("4VP (" * mu * "g L" ^ -1 * ")")), vp_loq["4VP"])
+
+p_ferment_vp <- (p_ferment_4vp + p_ferment_4vg) / (p_ferment_4ep + p_ferment_4eg) +
+  plot_layout(guides = "collect") &
+  theme(legend.position = "top", legend.direction = "horizontal")
+p_ferment_vp
+
+ggsave(file.path(out_dir, "Figure_4.pdf"), p_ferment_vp, width = 17, height = 10, units = "cm", dpi = 300)
+
+## Models: Brettanomyces treatments only
+vp_bb <- vp_vessel %>% filter(Yeast %in% c("Bb","Bb.Zb")) %>% droplevels()
+
+sel_vp <- lapply(setNames(vp_compounds, vp_compounds), function(cp)
+  select_interactions(as.formula(paste0("`", cp, "` ~ Yeast * HCA")), vp_bb))
+vp_screen <- bind_rows(lapply(sel_vp, function(m) attr(m, "screen")), .id = "Model")
+vp_screen
+write.csv(vp_screen, file.path(out_dir, "interaction_screen_vp.csv"), row.names = FALSE)
+
+## Fit the additive model for one compound and print its ANOVA table
+vp_lm <- function(compound) {
+  m <- lm(as.formula(paste0("`", compound, "` ~ Yeast + HCA")), data = vp_bb)
+  stopifnot(same_terms(m, sel_vp[[compound]]))
+  print(Anova(m, type = 3))
+  invisible(m)
+}
+m_4eg <- vp_lm("4EG")
+m_4ep <- vp_lm("4EP")
+m_4vg <- vp_lm("4VG")
+m_4vp <- vp_lm("4VP")
+```
+
+## Session information
+
+R and package versions used to produce this report.
+
+```{r session-info}
+sessionInfo()
+```
