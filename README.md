@@ -37,13 +37,16 @@ files to `output/`:
 
 | File | Content |
 |---|---|
-| `Figure_1.pdf` | Volatile phenols in retail kombucha |
-| `Figure_2.pdf` | pH and pellicle weight |
-| `Figure_3.pdf` | Microbial populations (heatmap) |
-| `Figure_4.pdf` | Volatile phenols in fermentations |
-| `Figure_S1.pdf` | Correlations among volatile phenols in retail kombucha |
+| `Figure_1.pdf`, `Figure_1.tiff` | Volatile phenols in retail kombucha |
+| `Figure_2.pdf`, `Figure_2.tiff` | pH and pellicle weight |
+| `Figure_3.pdf`, `Figure_3.tiff` | Microbial populations (heatmap) |
+| `Figure_4.pdf`, `Figure_4.tiff` | Volatile phenols in fermentations |
+| `Figure_S1.pdf`, `Figure_S1.tiff` | Correlations among volatile phenols in retail kombucha |
 | `ph_over_time.pdf`, `pellicle_weight.pdf` | Single panels of Figure 2 |
 | `interaction_screen_*.csv` | Interaction screening for each model (Table S3) |
+
+Manuscript figures are saved as PDF and as 600 dpi LZW-compressed TIFF, with the
+figure number printed underneath each one.
 
 ### Requirements
 
